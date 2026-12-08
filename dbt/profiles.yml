@@ -1,0 +1,7 @@
+soundpulse:
+  target: local
+  outputs:
+    local:
+      type: duckdb
+      path: "../soundpulse.duckdb"
+      threads: 4

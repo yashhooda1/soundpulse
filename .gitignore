@@ -1,0 +1,14 @@
+# Raw privacy exports never get committed — only the cleaned Bronze parquet.
+exports/
+*.zip
+.env
+*.p8
+# dbt build outputs (the warehouse is rebuilt from Bronze every run)
+*.duckdb
+*.duckdb.wal
+dbt/target/
+dbt/logs/
+dbt/dbt_packages/
+logs/
+__pycache__/
+.pytest_cache/

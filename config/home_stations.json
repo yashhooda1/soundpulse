@@ -1,0 +1,13 @@
+{
+  "_comment": "Which METAR station is 'home' for the weather join, by date (America/Chicago). Plays outside these ranges, or with a non-US conn_country, get no weather. Add a trip override to point a date range at another station. Edit freely; the next run re-joins everything.",
+  "timezone": "America/Chicago",
+  "home": [
+    { "from": "2000-01-01", "to": "2024-05-31", "icao": "KDAL", "label": "Dallas (UTD years)" },
+    { "from": "2024-06-01", "to": "2026-09-30", "icao": "KSGR", "label": "Richmond / Sugar Land" },
+    { "from": "2026-10-01", "to": "2026-11-23", "icao": "KAUS", "label": "Pflugerville / Austin" },
+    { "from": "2026-11-24", "to": "2099-12-31", "icao": "KSGR", "label": "Aliana / Sugar Land" }
+  ],
+  "trips": [
+    { "_example": true, "from": "2026-10-09", "to": "2026-10-13", "icao": "KMDW", "label": "Chicago (fix the dates, then delete _example)" }
+  ]
+}

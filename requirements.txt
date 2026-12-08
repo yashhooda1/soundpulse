@@ -1,0 +1,4 @@
+duckdb==2.0.1
+dbt-duckdb==1.11.1
+PyJWT[crypto]>=2.10
+pytest>=8

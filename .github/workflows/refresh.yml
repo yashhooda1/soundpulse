@@ -1,0 +1,106 @@
+name: SoundPulse — ingest + build
+
+on:
+  schedule:
+    # Hourly: Spotify's recently-played only holds the last 50 plays, so the
+    # cron has to come round before 50 more have happened.
+    - cron: '17 * * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['data/bronze/**', 'dbt/**', 'config/**', 'scripts/build.py']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: soundpulse-refresh
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      - name: Ingest → Bronze
+        if: github.event_name != 'push'
+        env:
+          SPOTIFY_CLIENT_ID:      ${{ secrets.SPOTIFY_CLIENT_ID }}
+          SPOTIFY_CLIENT_SECRET:  ${{ secrets.SPOTIFY_CLIENT_SECRET }}
+          SPOTIFY_REFRESH_TOKEN:  ${{ secrets.SPOTIFY_REFRESH_TOKEN }}
+          LASTFM_API_KEY:         ${{ secrets.LASTFM_API_KEY }}
+          LASTFM_USER:            ${{ secrets.LASTFM_USER }}
+          APPLE_MUSIC_TEAM_ID:    ${{ secrets.APPLE_MUSIC_TEAM_ID }}
+          APPLE_MUSIC_KEY_ID:     ${{ secrets.APPLE_MUSIC_KEY_ID }}
+          APPLE_MUSIC_PRIVATE_KEY: ${{ secrets.APPLE_MUSIC_PRIVATE_KEY }}
+          APPLE_MUSIC_USER_TOKEN: ${{ secrets.APPLE_MUSIC_USER_TOKEN }}
+          STRAVA_CLIENT_ID:       ${{ secrets.STRAVA_CLIENT_ID }}
+          STRAVA_CLIENT_SECRET:   ${{ secrets.STRAVA_CLIENT_SECRET }}
+          STRAVA_REFRESH_TOKEN:   ${{ secrets.STRAVA_REFRESH_TOKEN }}
+        run: python scripts/ingest.py
+
+      - name: Compact Bronze
+        run: python scripts/compact.py
+
+      - name: dbt build (Silver + Gold + tests) → gold JSON
+        run: python scripts/build.py
+
+      - name: Validate gold
+        run: |
+          [ -s public_data_music_gold.json ] || { echo "no gold yet — waiting for first plays"; exit 0; }
+          python3 - <<'EOF'
+          import json, datetime as dt
+          d = json.load(open('public_data_music_gold.json'))
+          k = d['kpis']
+          assert d['schema_version'] == 1
+          assert k['total_plays'] > 0 and k['streams'] <= k['total_plays']
+          assert set(d['top_artists']) <= {'4w', '6m', '1y', 'all'}
+          assert not d['pipeline']['dbt']['tests_failed'], d['pipeline']['dbt']
+          age = (dt.date.today() - dt.date.fromisoformat(k['data_through'])).days
+          if age > 3:
+              print(f"::warning title=Stale listening data::newest play is {age} days old")
+          print(f"✅ {k['total_plays']} plays, {k['hours']} h, through {k['data_through']}")
+          EOF
+
+      - name: Commit Bronze, watermarks and gold
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A data/bronze state public_data_music_gold.json 2>/dev/null || true
+          if git diff --staged --quiet; then
+            echo "nothing new"
+          else
+            git commit -m "chore: soundpulse refresh [skip ci]"
+            git pull --rebase --autostash
+            git push
+          fi
+
+      - name: Push gold to yashhooda.ai
+        env:
+          PAT: ${{ secrets.YASHHOODA_PAT }}
+        run: |
+          F=public_data_music_gold.json
+          [ -s "$F" ] || exit 0
+          [ -n "$PAT" ] || { echo "::warning::YASHHOODA_PAT not set — site not updated"; exit 0; }
+          git clone --depth 1 https://x-access-token:${PAT}@github.com/yashhooda1/yashhooda.git site-repo
+          # Only push when the listening data changed, not just generated_at.
+          strip() { python3 -c "import json,sys; d=json.load(open(sys.argv[1])); d.pop('generated_at',None); d['pipeline'].pop('dbt',None); print(json.dumps(d,sort_keys=True))" "$1"; }
+          if [ -f "site-repo/$F" ] && [ "$(strip $F)" = "$(strip site-repo/$F)" ]; then
+            echo "site already current"; exit 0
+          fi
+          cp "$F" "site-repo/$F"
+          cd site-repo
+          git config user.name  "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add "$F"
+          git commit -m "chore: refresh SoundPulse music gold data [skip ci]"
+          git push

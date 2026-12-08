@@ -1,0 +1,60 @@
+version: 2
+
+models:
+  - name: stg_plays
+    description: Every Bronze play, latest ingest per (source, source_play_id), timestamps normalised to play end.
+    columns:
+      - name: source
+        tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['spotify_export', 'spotify_api', 'lastfm', 'apple_export', 'apple_api']
+      - name: played_end_utc
+        tests: [not_null]
+      - name: ms_played
+        tests:
+          - not_null
+          - in_range:
+              arguments: {min_value: 0, max_value: 7200000}
+
+  - name: silver_plays
+    description: One row per listen across all sources, cross-source duplicates removed.
+    columns:
+      - name: play_id
+        tests: [unique, not_null]
+      - name: local_hour
+        tests:
+          - in_range:
+              arguments: {min_value: 0, max_value: 23}
+
+  - name: silver_play_context
+    description: Listens joined to Strava runs, home-airport METAR weather, sessions and genre.
+    columns:
+      - name: play_id
+        tests: [unique, not_null]
+      - name: session_id
+        tests: [not_null]
+
+  - name: stg_strava_runs
+    columns:
+      - name: activity_id
+        tests: [unique, not_null]
+
+  - name: stg_home_stations
+    columns:
+      - name: icao
+        tests: [not_null]
+
+  - name: gold_kpis
+    tests:
+      - row_count_equals:
+          arguments: {expected: 1}
+
+  - name: gold_top_artists
+    columns:
+      - name: time_window
+        tests:
+          - accepted_values:
+              arguments:
+                values: ['4w', '6m', '1y', 'all']

@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>SoundPulse — Apple Music user token</title>
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; max-width: 640px; margin: 3rem auto; padding: 0 1rem; }
+  textarea { width: 100%; min-height: 7rem; font: 12px ui-monospace, monospace; }
+  button { font: inherit; padding: .5rem 1rem; margin-top: .5rem; }
+</style>
+</head>
+<body>
+<h1>Apple Music user token</h1>
+<ol>
+  <li>Run <code>python scripts/apple_dev_token.py</code> and paste the developer token below.</li>
+  <li>Serve this folder locally (<code>python -m http.server 8000</code> in <code>tools/</code>) and open
+      <code>http://localhost:8000/apple-auth.html</code>. MusicKit won't run from <code>file://</code>.</li>
+  <li>Click Authorize, sign in to Apple Music, and copy the user token into the
+      <code>APPLE_MUSIC_USER_TOKEN</code> repo secret. It lasts about six months.</li>
+</ol>
+<label>Developer token<br><textarea id="dev"></textarea></label>
+<button id="go">Authorize</button>
+<p><label>Music user token<br><textarea id="out" readonly></textarea></label></p>
+<script src="https://js-cdn.music.apple.com/musickit/v3/musickit.js" data-web-components async></script>
+<script>
+  document.getElementById('go').addEventListener('click', async () => {
+    const out = document.getElementById('out');
+    try {
+      await MusicKit.configure({
+        developerToken: document.getElementById('dev').value.trim(),
+        app: { name: 'SoundPulse', build: '1.0.0' },
+      });
+      out.value = await MusicKit.getInstance().authorize();
+    } catch (e) {
+      out.value = 'Failed: ' + (e && e.message ? e.message : e);
+    }
+  });
+</script>
+</body>
+</html>

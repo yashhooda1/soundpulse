@@ -1,0 +1,22 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    paths-ignore: ['data/bronze/**', 'state/**', 'public_data_music_gold.json']
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt
+      # Full pipeline on synthetic fixtures in a scratch folder: ingest
+      # normalisers → Bronze → dbt build with tests → gold JSON assertions.
+      - run: python -m pytest -q

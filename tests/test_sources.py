@@ -1,0 +1,60 @@
+from soundpulse.enrich.metar import parse_csv
+from soundpulse.sources import apple_music, lastfm, spotify_export, spotify_api
+
+
+def test_spotify_extended_strips_pii_and_skips_podcasts():
+    rec = {"ts": "2026-09-01T12:00:00Z", "ms_played": 200000, "ip_addr": "1.2.3.4",
+           "master_metadata_track_name": "Song", "master_metadata_album_artist_name": "A",
+           "spotify_track_uri": "spotify:track:1", "conn_country": "US"}
+    row = spotify_export.normalize(rec)
+    assert row["played_at_kind"] == "end" and "ip_addr" not in row["raw"]
+    assert spotify_export.normalize({"ts": "2026-09-01T12:00:00Z", "episode_name": "pod"}) is None
+
+
+def test_spotify_account_data_format():
+    row = spotify_export.normalize({"endTime": "2024-03-01 18:22", "artistName": "A", "trackName": "T", "msPlayed": 1000})
+    assert row["played_at_utc"] == "2024-03-01 18:22:00"
+
+
+def test_spotify_recent_played():
+    item = {"played_at": "2026-12-01T10:00:00.123Z",
+            "track": {"id": "x", "name": "T", "uri": "spotify:track:x", "duration_ms": 180000,
+                      "artists": [{"name": "A"}, {"name": "B"}], "album": {"name": "Al"}, "external_ids": {"isrc": "US1"}}}
+    row = spotify_api.normalize_recent(item)
+    assert row["artist_name"] == "A" and row["isrc"] == "US1" and row["ms_estimated"]
+
+
+def test_lastfm_skips_now_playing_and_uses_start_time():
+    assert lastfm.normalize({"name": "x", "artist": {"#text": "a"}, "@attr": {"nowplaying": "true"}}) is None
+    row = lastfm.normalize({"name": "x", "artist": {"#text": "a"}, "album": {"#text": ""}, "date": {"uts": "1767225600"}})
+    assert row["played_at_kind"] == "start" and row["played_at_utc"] == "2026-01-01 00:00:00"
+
+
+def test_apple_recent_diff():
+    assert apple_music.diff_new([], ["a", "b"]) == []                 # first run only seeds
+    assert apple_music.diff_new(["c", "d"], ["a", "b", "c", "d"]) == [0, 1]
+    assert apple_music.diff_new(["c"], ["c", "d"]) == []
+    assert apple_music.diff_new(["z"], ["a", "b"]) == [0, 1]           # more plays than a page
+
+
+def test_apple_daily_tracks_spreads_hours():
+    rows = apple_music.normalize_daily({"Track Description": "Artist - Song - Live", "Date Played": "20260115",
+                                        "Hours": "9, 21", "Play Count": "3", "Play Duration Milliseconds": "600000",
+                                        "Skip Count": "0", "Country": "USA"})
+    assert [r["played_at_utc"][11:13] for r in rows] == ["09", "21", "09"]
+    assert rows[0]["artist_name"] == "Artist" and rows[0]["track_name"] == "Song - Live"
+    assert rows[0]["ms_played"] == 200000
+
+
+def test_apple_play_activity():
+    row = apple_music.normalize_activity({"Event Type": "PLAY_END", "Song Name": "S", "Album Name": "Al",
+                                          "Event End Timestamp": "2025-05-01T10:00:00.000Z",
+                                          "Play Duration Milliseconds": "15000",
+                                          "End Reason Type": "TRACK_SKIPPED_FORWARDS"})
+    assert row["skipped"] and row["played_at_kind"] == "end"
+
+
+def test_metar_parse():
+    rows = parse_csv("station,valid,tmpf,dwpf,sknt,p01i,skyc1,wxcodes,metar\n"
+                     "SGR,2026-09-01 12:53,88.0,70.0,8,0.0,FEW,null,KSGR ...\n", "KSGR")
+    assert rows[0]["obs_utc"] == "2026-09-01 12:53:00" and rows[0]["wxcodes"] is None and rows[0]["sky"] == "FEW"
