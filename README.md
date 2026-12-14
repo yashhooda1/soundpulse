@@ -52,7 +52,7 @@ Each source turns itself off when its secrets aren't set. Add them under repo **
 | Spotify export | none | Request **Extended streaming history** at spotify.com/account/privacy. It can take up to 30 days to arrive. |
 | Spotify API | `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET`, `SPOTIFY_REFRESH_TOKEN` | Since Feb 2026, Development Mode apps need Premium on the owner account. Add redirect URI `http://127.0.0.1:8888/callback`, then run `scripts/spotify_auth.py` once. |
 | Last.fm | `LASTFM_API_KEY`, `LASTFM_USER` | Scrobbles need both. The key alone turns on artist top tags as the first genre source. |
-| MusicBrainz | none | Keyless genre fallback for every artist Last.fm didn't tag: curated genres, else tags. Paced to one request a second. |
+| MusicBrainz | none | Keyless genre fallback for every artist Last.fm didn't tag. Curated genres only, never free-form tags. Paced to one request a second. |
 | Apple Music export | none | privacy.apple.com → "Apple Media Services information". |
 | Apple Music API | `APPLE_MUSIC_TEAM_ID`, `APPLE_MUSIC_KEY_ID`, `APPLE_MUSIC_PRIVATE_KEY`, `APPLE_MUSIC_USER_TOKEN` | Needs a MusicKit key from the Apple Developer Program. Run `scripts/apple_dev_token.py`, then `tools/apple-auth.html`, to get the user token. |
 | Strava | `STRAVA_CLIENT_ID`, `STRAVA_CLIENT_SECRET`, `STRAVA_REFRESH_TOKEN` | The same values the site uses. |
