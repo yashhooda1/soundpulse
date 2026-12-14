@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from datetime import date
 from pathlib import Path
@@ -22,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import duckdb  # noqa: E402
 
 from soundpulse.common import BRONZE, ROOT, load_state, log, save_state  # noqa: E402
-from soundpulse.enrich import metar, strava  # noqa: E402
+from soundpulse.enrich import metar, musicbrainz, strava  # noqa: E402
 from soundpulse.sources import apple_music, lastfm, spotify_api  # noqa: E402
 
 
@@ -64,7 +65,7 @@ def artists_needing_tags() -> list[str]:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--only", choices=["spotify", "lastfm", "apple", "strava", "metar", "tags"])
+    ap.add_argument("--only", choices=["spotify", "lastfm", "apple", "strava", "metar", "tags", "musicbrainz"])
     args = ap.parse_args()
 
     state = load_state()
@@ -74,7 +75,12 @@ def main() -> int:
         ("apple", apple_music.configured, lambda: apple_music.ingest_api(state)),
         ("strava", strava.configured, lambda: strava.ingest(state, since_epoch=1483228800)),  # 2017-01-01
         ("metar", lambda: True, lambda: metar.ingest(state, play_dates_by_station())),
-        ("tags", lastfm.configured, lambda: lastfm.ingest_tags(artists_needing_tags())),
+        # Tags need only the API key, not a Last.fm user: they're looked up
+        # for every artist in Bronze plays, Spotify's included.
+        ("tags", lambda: bool(os.getenv("LASTFM_API_KEY")), lambda: lastfm.ingest_tags(artists_needing_tags())),
+        # Keyless genre fallback for every artist Last.fm didn't tag (all of
+        # them when there's no Last.fm key).
+        ("musicbrainz", lambda: True, lambda: musicbrainz.ingest_tags(artists_needing_tags())),
     ]
     configured, failed = 0, []
     for name, is_on, run in steps:

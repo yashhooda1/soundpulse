@@ -100,7 +100,8 @@ def known_tag_artists() -> set[str]:
     con = duckdb.connect()
     try:
         return {r[0] for r in con.execute(
-            f"SELECT DISTINCT lower(artist_name) FROM read_parquet('{d}/**/*.parquet')").fetchall()}
+            f"SELECT DISTINCT lower(artist_name) FROM read_parquet('{d}/**/*.parquet', "
+            f"union_by_name = true, hive_partitioning = false)").fetchall()}
     finally:
         con.close()
 

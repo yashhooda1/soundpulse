@@ -41,7 +41,10 @@ write_bronze('weather_hourly', 'iem', metar.parse_csv(synth.iem_csv('SGR'), 'KSG
 write_bronze('weather_hourly', 'iem', metar.parse_csv(synth.iem_csv('AUS'), 'KAUS'), metar.WX_COLUMNS)
 write_bronze('artist_tags', 'lastfm', [
     {{'artist_name': 'Kendrick Lamar', 'tag': 'hip-hop', 'tag_rank': 1, 'tag_count': 100}},
-    {{'artist_name': 'Daft Punk', 'tag': 'electronic', 'tag_rank': 1, 'tag_count': 100}},
+], lastfm.TAG_COLUMNS)
+# Keyless MusicBrainz genres land beside Last.fm's and are read the same way.
+write_bronze('artist_tags', 'musicbrainz', [
+    {{'artist_name': 'Daft Punk', 'tag': 'electronic', 'tag_rank': 1, 'tag_count': 12}},
 ], lastfm.TAG_COLUMNS)
 """
     subprocess.run([sys.executable, "-c", script], env=env, check=True, cwd=REPO)
@@ -101,3 +104,15 @@ def test_genres_and_windows(built):
     assert set(doc["top_artists"]) == {"4w", "6m", "1y", "all"}
     genres = {g["genre"] for g in doc["genres"]["all"]}
     assert {"hip-hop", "electronic"} <= genres
+
+
+def test_genre_source_follows_bronze_folder(built):
+    root, _, _ = built
+    con = duckdb.connect(str(root / "soundpulse.duckdb"), read_only=True)
+    try:
+        got = dict(con.execute(
+            "select genre, any_value(genre_source) from silver.silver_play_context "
+            "where genre in ('hip-hop', 'electronic') group by 1").fetchall())
+    finally:
+        con.close()
+    assert got == {"hip-hop": "lastfm", "electronic": "musicbrainz"}

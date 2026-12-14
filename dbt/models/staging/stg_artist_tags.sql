@@ -1,9 +1,13 @@
--- Top Last.fm tag per artist = the artist's genre. Plus any genres Spotify
--- still returns on top-artist snapshots, used only when Last.fm has none.
+-- Top tag per artist = the artist's genre, from Last.fm or MusicBrainz
+-- (whichever tagged the artist; each artist is only tagged once). Plus any
+-- genres Spotify still returns on top-artist snapshots, used only when
+-- neither has one. The source comes from the Bronze folder name.
 with lastfm as (
     select distinct on ({{ match_key('artist_name') }})
-        {{ match_key('artist_name') }} as artist_key, tag as genre, 'lastfm' as genre_source
-    from {{ bronze('artist_tags') }}
+        {{ match_key('artist_name') }} as artist_key, tag as genre,
+        case when filename like '%source=musicbrainz%' then 'musicbrainz' else 'lastfm' end as genre_source
+    from read_parquet('{{ var("bronze") }}/artist_tags/**/*.parquet',
+                      union_by_name = true, hive_partitioning = false, filename = true)
     where tag is not null and tag_rank = 1
     order by {{ match_key('artist_name') }}, ingested_at desc
 ),
