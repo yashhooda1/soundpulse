@@ -58,3 +58,42 @@ def test_metar_parse():
     rows = parse_csv("station,valid,tmpf,dwpf,sknt,p01i,skyc1,wxcodes,metar\n"
                      "SGR,2026-09-01 12:53,88.0,70.0,8,0.0,FEW,null,KSGR ...\n", "KSGR")
     assert rows[0]["obs_utc"] == "2026-09-01 12:53:00" and rows[0]["wxcodes"] is None and rows[0]["sky"] == "FEW"
+
+
+def test_musicbrainz_picks_exact_name_and_ranks_genres():
+    from soundpulse.enrich import musicbrainz
+    results = [{"id": "x", "name": "Drake Bell", "score": 100},
+               {"id": "y", "name": "Drake", "score": 98},
+               {"id": "z", "name": "drake", "score": 60}]
+    assert musicbrainz.pick_artist("Drake", results)["id"] == "y"
+    assert musicbrainz.pick_artist("Nobody", results) is None
+    assert musicbrainz.pick_artist("Drake", [{"id": "z", "name": "Drake", "score": 60}]) is None
+    full = {"genres": [{"name": "Pop Rap", "count": 3}, {"name": "hip hop", "count": 9}, {"name": "trap", "count": 0}],
+            "tags": [{"name": "seen live", "count": 50}]}
+    rows = musicbrainz.genre_rows("Drake", full)
+    assert [(r["tag"], r["tag_rank"]) for r in rows] == [("hip hop", 1), ("pop rap", 2)]
+    # No curated genres → free tags, minus the ones that aren't genres.
+    rows = musicbrainz.genre_rows("A", {"genres": [], "tags": [{"name": "seen live", "count": 9}, {"name": "shoegaze", "count": 2}]})
+    assert [r["tag"] for r in rows] == ["shoegaze"]
+    assert musicbrainz.genre_rows("A", {}) == []
+
+
+def test_musicbrainz_ingest_writes_tags_and_misses(monkeypatch):
+    from soundpulse.enrich import musicbrainz
+    calls, written = [], {}
+
+    def fake_http(url, params=None, **_):
+        calls.append(url)
+        if url.endswith("/artist"):
+            name = params["query"].split('"')[1]
+            return {"artists": [{"id": "id-" + name, "name": name, "score": 100}] if name == "Daft Punk" else []}
+        return {"genres": [{"name": "french house", "count": 4}]}
+
+    monkeypatch.setattr(musicbrainz, "http", fake_http)
+    monkeypatch.setattr(musicbrainz, "PAUSE_S", 0)
+    monkeypatch.setattr(musicbrainz, "known_tag_artists", lambda: {"kendrick lamar"})
+    monkeypatch.setattr(musicbrainz, "write_bronze", lambda ds, src, rows, cols: written.update(ds=ds, src=src, rows=rows))
+    assert musicbrainz.ingest_tags(["Kendrick Lamar", "Daft Punk", "Unknown Act"]) == 2
+    assert written["ds"] == "artist_tags" and written["src"] == "musicbrainz"
+    assert [(r["artist_name"], r["tag"]) for r in written["rows"]] == [("Daft Punk", "french house"), ("Unknown Act", None)]
+    assert len(calls) == 3   # two searches, one lookup; Kendrick already tagged
