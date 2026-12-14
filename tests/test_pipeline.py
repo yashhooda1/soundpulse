@@ -116,3 +116,13 @@ def test_genre_source_follows_bronze_folder(built):
     finally:
         con.close()
     assert got == {"hip-hop": "lastfm", "electronic": "musicbrainz"}
+
+
+def test_public_file_hides_live_activity(built):
+    from datetime import datetime, timedelta, timezone
+    _, doc, _ = built
+    assert "last_play_utc" not in doc["kpis"]
+    assert set(doc["pipeline"]["watermarks"]) <= {"metar_through", "spotify_top_snapshot"}
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=6)
+    assert doc["recent"] and all(
+        datetime.fromisoformat(p["played_end_utc"].replace("Z", "+00:00")) <= cutoff for p in doc["recent"])

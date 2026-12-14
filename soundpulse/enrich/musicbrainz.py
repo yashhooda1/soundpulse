@@ -2,8 +2,9 @@
 
 The fallback genre source when Last.fm isn't configured. For each artist we
 have plays for but no tags yet: search MusicBrainz for an exact name match,
-then look the artist up for its curated genres (voted by editors), falling
-back to free-form tags. Rows land in the same artist_tags dataset and shape
+then look the artist up for its curated genres. Only genres from
+MusicBrainz's curated list are used, never free-form tags: anyone can add a
+tag, and the result is shown on a public page. Rows land in the same artist_tags dataset and shape
 as Last.fm's, under source=musicbrainz/, so dbt reads both the same way.
 
 MusicBrainz asks for at most one request a second and a User-Agent that says
@@ -36,8 +37,8 @@ def pick_artist(name: str, results: list[dict]) -> dict | None:
 
 
 def genre_rows(name: str, artist: dict, top: int = 5) -> list[dict]:
-    """Up to `top` genre rows: curated genres first, then free tags if there are none."""
-    for key in ("genres", "tags"):
+    """Up to `top` genre rows from the artist's curated genres (free-form tags are ignored)."""
+    for key in ("genres",):
         ranked = sorted(artist.get(key) or [], key=lambda g: -int(g.get("count") or 0))
         rows, kept = [], 0
         for g in ranked:
@@ -66,7 +67,7 @@ def ingest_tags(artists: list[str], limit: int = 100) -> int:
             hit = pick_artist(a, (res or {}).get("artists") or [])
             found = []
             if hit:
-                full = http(f"{API}/artist/{hit['id']}", params={"inc": "genres+tags", "fmt": "json"})
+                full = http(f"{API}/artist/{hit['id']}", params={"inc": "genres", "fmt": "json"})
                 time.sleep(PAUSE_S)
                 found = genre_rows(a, full or {})
         except RuntimeError as e:

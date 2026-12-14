@@ -98,6 +98,7 @@ def export(dbt_summary: dict) -> dict:
     con = duckdb.connect(str(WAREHOUSE), read_only=True)
     try:
         kpis = rows(con, "select * from gold.gold_kpis")[0]
+        kpis.pop("last_play_utc", None)   # exact time of my latest play; the site uses data_through
         if not kpis["total_plays"]:
             print("::warning title=No plays yet::Silver is empty — not overwriting the gold JSON. "
                   "Import an export or configure a source.")
@@ -155,7 +156,9 @@ def export(dbt_summary: dict) -> dict:
             "pipeline": {
                 "layers": rows(con, "select * from gold.gold_pipeline"),
                 "dbt": dbt_summary,
-                "watermarks": {k: v for k, v in state.items() if k not in ("apple_recent_ids",)},
+                # Date-level watermarks only: the play and run watermarks are exact
+                # timestamps of my latest listen and run, which the public file shouldn't carry.
+                "watermarks": {k: v for k, v in state.items() if k in ("metar_through", "spotify_top_snapshot")},
                 "bronze_files": sum(1 for _ in BRONZE.rglob("*.parquet")),
                 "stack": ["Python ingestion", "Parquet Bronze (append-only)", "DuckDB", "dbt-duckdb Silver/Gold",
                           "GitHub Actions cron", "Vercel serverless API"],

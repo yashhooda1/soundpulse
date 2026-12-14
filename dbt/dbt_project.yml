@@ -20,6 +20,9 @@ vars:
   # are the same listen (e.g. Spotify play also scrobbled to Last.fm).
   dedupe_window_s: 300
   session_gap_min: 30
+  # The public "recently played" list only shows plays at least this old, so
+  # the site never says what I'm doing (or that I'm out on a run) right now.
+  public_delay_hours: 6
 
 models:
   soundpulse:

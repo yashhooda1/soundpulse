@@ -72,9 +72,8 @@ def test_musicbrainz_picks_exact_name_and_ranks_genres():
             "tags": [{"name": "seen live", "count": 50}]}
     rows = musicbrainz.genre_rows("Drake", full)
     assert [(r["tag"], r["tag_rank"]) for r in rows] == [("hip hop", 1), ("pop rap", 2)]
-    # No curated genres → free tags, minus the ones that aren't genres.
-    rows = musicbrainz.genre_rows("A", {"genres": [], "tags": [{"name": "seen live", "count": 9}, {"name": "shoegaze", "count": 2}]})
-    assert [r["tag"] for r in rows] == ["shoegaze"]
+    # Free-form tags are anyone's to write, so they never become a public genre.
+    assert musicbrainz.genre_rows("A", {"genres": [], "tags": [{"name": "shoegaze", "count": 2}]}) == []
     assert musicbrainz.genre_rows("A", {}) == []
 
 
