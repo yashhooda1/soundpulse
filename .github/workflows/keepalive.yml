@@ -1,0 +1,32 @@
+name: Keepalive
+
+# GitHub turns off scheduled workflows in a public repo after 60 days with no
+# repository activity. The hourly refresh only commits when there are new
+# plays, so a quiet stretch (or a broken source) could let that clock run out.
+# Re-enabling a workflow through the API resets it, with no commits on main.
+on:
+  schedule:
+    - cron: '41 9 * * 1'   # Mondays, 09:41 UTC
+  workflow_dispatch:
+
+permissions:
+  actions: write
+
+jobs:
+  keepalive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Re-enable scheduled workflows
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # keepalive.yml is listed too, so this job keeps its own schedule alive.
+          for wf in refresh.yml keepalive.yml; do
+            gh api -X PUT "repos/$REPO/actions/workflows/$wf/enable"
+            state=$(gh api "repos/$REPO/actions/workflows/$wf" --jq .state)
+            echo "$wf: $state"
+            [ "$state" = active ] || { echo "::error title=Workflow not active::$wf is $state"; exit 1; }
+          done
