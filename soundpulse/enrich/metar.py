@@ -5,7 +5,10 @@ the routine METARs for every US airport back decades. Same observations
 METAR Stream ingests live; this is the archive side.
 
 Fetched per station from the first play date that maps to it, then
-incrementally from a per-station watermark. Silver classifies each
+incrementally from a per-station watermark. When an older export moves a
+station's first play date back, the missing years before what Bronze already
+holds are fetched once. A station stops being fetched after the last play
+date that maps to it (a past home airport isn't fetched forever). Silver classifies each
 observation into a condition (rain / storm / clear / cloudy / fog …).
 """
 
@@ -15,7 +18,9 @@ import csv
 import io
 from datetime import date, datetime, timedelta, timezone
 
-from ..common import http, iso, log, write_bronze
+import duckdb
+
+from ..common import BRONZE, http, iso, log, write_bronze
 
 IEM = "https://mesonet.agron.iastate.edu/cgi-bin/request/asos.py"
 
@@ -75,27 +80,65 @@ def fetch(icao: str, start: date, end: date) -> list[dict]:
     return parse_csv(text or "", icao)
 
 
-def ingest(state: dict, needs: dict[str, date]) -> int:
-    """needs: icao → earliest local date we have plays for at that station."""
+def earliest_in_bronze(icao: str) -> date | None:
+    """First observation date already in Bronze for a station, if any."""
+    if not any((BRONZE / "weather_hourly").rglob("*.parquet")):
+        return None
+    con = duckdb.connect()
+    try:
+        d = con.execute(
+            f"SELECT min(obs_utc)::DATE FROM read_parquet('{BRONZE}/weather_hourly/**/*.parquet', "
+            f"hive_partitioning=false, union_by_name=true) WHERE icao = ?", [icao]).fetchone()[0]
+    finally:
+        con.close()
+    return d
+
+
+def _fetch_span(icao: str, start: date, end: date, newest_first: bool = False) -> tuple[int, date | None]:
+    """Fetch [start, end] a year per request (a few MB each at most) and stop
+    at the first failure, so what's fetched stays one unbroken range.
+    newest_first walks back from `end`, for backfills that must stay joined
+    to what Bronze already holds. Returns rows written and the last date
+    fetched (going forward) without error."""
+    chunks = [(max(start, date(y, 1, 1)), min(end, date(y, 12, 31)))
+              for y in range(start.year, end.year + 1)]
+    total, done = 0, None
+    for lo, hi in (reversed(chunks) if newest_first else chunks):
+        try:
+            rows = fetch(icao, lo, hi)
+        except RuntimeError as e:
+            log(f"metar: {icao} {lo}–{hi} failed: {e}")
+            break
+        write_bronze("weather_hourly", "iem", rows, WX_COLUMNS)
+        total += len(rows)
+        done = hi
+    return total, done
+
+
+def ingest(state: dict, needs: dict[str, tuple[date, date]]) -> int:
+    """needs: icao → (first, last) local date we have plays for at that station."""
     marks = state.setdefault("metar_through", {})
     today = datetime.now(timezone.utc).date()
     total = 0
-    for icao, first in sorted(needs.items()):
-        start = date.fromisoformat(marks[icao]) + timedelta(days=1) if icao in marks else first - timedelta(days=1)
-        if start > today:
+    for icao, (first, last) in sorted(needs.items()):
+        want_from = first - timedelta(days=1)
+        # Backfill: an older export can move the first play date back past
+        # what's already in Bronze. Fetch that gap once; the watermark below
+        # only ever moves forward.
+        held_from = earliest_in_bronze(icao) if icao in marks else None
+        # A few days' slack so a station that was down on the first day isn't
+        # asked for that day again every hour.
+        if held_from and (held_from - want_from).days > 3:
+            n, _ = _fetch_span(icao, want_from, held_from - timedelta(days=1), newest_first=True)
+            total += n
+            log(f"metar: {icao} backfilled {want_from}–{held_from - timedelta(days=1)} ({n} obs)")
+        start = date.fromisoformat(marks[icao]) + timedelta(days=1) if icao in marks else want_from
+        end = min(last + timedelta(days=1), today + timedelta(days=1))
+        if start > end:
             continue
-        # One request per year keeps each response a few MB at most.
-        cur = start
-        while cur <= today:
-            stop = min(date(cur.year, 12, 31), today + timedelta(days=1))
-            try:
-                rows = fetch(icao, cur, stop)
-            except RuntimeError as e:
-                log(f"metar: {icao} {cur}–{stop} failed: {e}")
-                break
-            write_bronze("weather_hourly", "iem", rows, WX_COLUMNS)
-            total += len(rows)
-            marks[icao] = min(stop, today - timedelta(days=1)).isoformat()
-            cur = date(cur.year + 1, 1, 1)
+        n, done = _fetch_span(icao, start, end)
+        total += n
+        if done:
+            marks[icao] = min(done, today - timedelta(days=1)).isoformat()
         log(f"metar: {icao} through {marks.get(icao)}")
     return total

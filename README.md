@@ -16,7 +16,7 @@ Same pattern as [ClimatePulse](https://github.com/yashhooda1/climatepulse) and [
 
 | Layer | What's in it | Where |
 |---|---|---|
-| **Bronze** | Every play exactly as each source reported it, plus runs, hourly METARs and artist tags. Append-only Parquet, one file per ingest batch, with IPs and user agents stripped before anything is written. | `data/bronze/` |
+| **Bronze** | Every play exactly as each source reported it, plus runs, hourly METARs and artist tags. Append-only Parquet, one file per ingest batch. This repo is public, so export rows keep only what the pipeline uses: IP address, user agent, device and connection country are dropped before anything is written. | `data/bronze/` |
 | **Silver** | `silver_plays`: one row per listen across all sources, timestamps normalised to play end, cross-source duplicates removed. `silver_play_context`: each listen joined to a Strava run, the METAR in force at that moment, its listening session and the artist's genre. | `dbt/models/silver/` |
 | **Gold** | Top artists and tracks (4 weeks, 6 months, 1 year, all time), weekday × hour heatmap, streaks, genre mix, music × running, music × weather, source mix, pipeline row counts. | `dbt/models/gold/` |
 
@@ -49,7 +49,7 @@ Each source turns itself off when its secrets aren't set. Add them under repo **
 
 | Source | Secrets | Notes |
 |---|---|---|
-| Spotify export | none | Request **Extended streaming history** at spotify.com/account/privacy. It can take up to 30 days to arrive. |
+| Spotify export | none | Request **Extended streaming history** at spotify.com/account/privacy. It can take up to 30 days to arrive. Music plays only: podcasts, audiobooks, private-session plays and the video files are skipped. Re-importing a newer export is safe. |
 | Spotify API | `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET`, `SPOTIFY_REFRESH_TOKEN` | Since Feb 2026, Development Mode apps need Premium on the owner account. Add redirect URI `http://127.0.0.1:8888/callback`, then run `scripts/spotify_auth.py` once. |
 | Last.fm | `LASTFM_API_KEY`, `LASTFM_USER` | Scrobbles need both. The key alone turns on artist top tags as the first genre source. |
 | MusicBrainz | none | Keyless genre fallback for every artist Last.fm didn't tag. Curated genres only, never free-form tags. Paced to one request a second. |

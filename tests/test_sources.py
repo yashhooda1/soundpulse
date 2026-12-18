@@ -6,9 +6,15 @@ def test_spotify_extended_strips_pii_and_skips_podcasts():
     rec = {"ts": "2026-09-01T12:00:00Z", "ms_played": 200000, "ip_addr": "1.2.3.4",
            "master_metadata_track_name": "Song", "master_metadata_album_artist_name": "A",
            "spotify_track_uri": "spotify:track:1", "conn_country": "US"}
+    rec.update(platform="iOS 26.1 (iPhone17,1)", offline_timestamp=1756728000, incognito_mode=False,
+               user_agent_decrypted="ua", reason_start="trackdone")
     row = spotify_export.normalize(rec)
     assert row["played_at_kind"] == "end" and "ip_addr" not in row["raw"]
+    # The repo is public: no device, country or offline/incognito flags, even in raw.
+    assert row.get("platform") is None and row.get("conn_country") is None
+    assert set(row["raw"]) <= set(spotify_export.KEEP_RAW) and row["raw"]["reason_start"] == "trackdone"
     assert spotify_export.normalize({"ts": "2026-09-01T12:00:00Z", "episode_name": "pod"}) is None
+    assert spotify_export.normalize({**rec, "incognito_mode": True}) is None
 
 
 def test_spotify_account_data_format():
@@ -96,3 +102,24 @@ def test_musicbrainz_ingest_writes_tags_and_misses(monkeypatch):
     assert written["ds"] == "artist_tags" and written["src"] == "musicbrainz"
     assert [(r["artist_name"], r["tag"]) for r in written["rows"]] == [("Daft Punk", "french house"), ("Unknown Act", None)]
     assert len(calls) == 3   # two searches, one lookup; Kendrick already tagged
+
+
+def test_metar_backfills_before_bronze_and_stops_at_last_play(monkeypatch):
+    from datetime import date
+    from soundpulse.enrich import metar
+    calls = []
+    monkeypatch.setattr(metar, "fetch", lambda icao, lo, hi: calls.append((icao, lo, hi)) or [])
+    monkeypatch.setattr(metar, "write_bronze", lambda *a, **k: None)
+    monkeypatch.setattr(metar, "earliest_in_bronze", lambda icao: date(2026, 12, 10))
+    state = {"metar_through": {"KSGR": "2026-12-17"}}
+    metar.ingest(state, {"KSGR": (date(2024, 6, 1), date(2026, 12, 17)),
+                         "KDAL": (date(2023, 11, 1), date(2024, 5, 31))})
+    # A past home airport is fetched only up to its last play date.
+    assert [c for c in calls if c[0] == "KDAL"] == [("KDAL", date(2023, 10, 31), date(2023, 12, 31)),
+                                                    ("KDAL", date(2024, 1, 1), date(2024, 6, 1))]
+    assert state["metar_through"]["KDAL"] == "2024-06-01"
+    # The gap before what Bronze holds is fetched newest year first, so a
+    # failure part way still leaves one unbroken range.
+    assert [c for c in calls if c[0] == "KSGR"][:3] == [("KSGR", date(2026, 1, 1), date(2026, 12, 9)),
+                                                         ("KSGR", date(2025, 1, 1), date(2025, 12, 31)),
+                                                         ("KSGR", date(2024, 5, 31), date(2024, 12, 31))]

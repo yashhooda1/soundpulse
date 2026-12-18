@@ -8,11 +8,16 @@ Handles both export flavours Spotify hands out:
 * Account data (StreamingHistory_music_*.json). Last 12 months only, minute
   precision, `endTime` is UTC.
 
-PII is dropped at the door: ip_addr, user_agent_decrypted and username never
-reach Bronze. conn_country is kept (it is what lets Silver skip the home
-weather join for plays abroad).
+Bronze is committed to a public repo, so only what the pipeline uses gets
+through: time, track, artist, album, URI, time played, skip/shuffle and why
+the play started and ended. IP address, user agent, username, device
+(platform), connection country and the offline/incognito flags never reach
+Bronze, not even inside `raw`. Without a country, a play from abroad gets the
+home airport's weather unless config/home_stations.json has a trip override.
 
-Podcast and audiobook rows are skipped: this is a music pipeline.
+Skipped: podcasts, audiobooks, plays in a private (incognito) session, and the
+Streaming_History_Video files, whose music rows are Canvas loops with 0 ms
+played rather than listens.
 """
 
 from __future__ import annotations
@@ -24,7 +29,10 @@ from pathlib import Path
 
 from ..common import iso, log, parse_ts, write_bronze
 
-DROP = {"ip_addr", "ip_addr_decrypted", "user_agent_decrypted", "username"}
+# Fields of an extended-history record that may be kept in `raw`. Anything
+# else Spotify adds later is dropped by default.
+KEEP_RAW = ("ts", "ms_played", "spotify_track_uri", "reason_start", "reason_end",
+            "shuffle", "skipped")
 
 
 def _iter_json_files(path: Path):
@@ -51,8 +59,10 @@ def normalize(rec: dict) -> dict | None:
         track = rec.get("master_metadata_track_name")
         if not track:  # podcast / audiobook / unavailable track
             return None
+        if rec.get("incognito_mode"):  # private session: kept private
+            return None
         ended = parse_ts(rec["ts"])
-        clean = {k: v for k, v in rec.items() if k not in DROP}
+        clean = {k: rec[k] for k in KEEP_RAW if k in rec}
         return {
             "source": "spotify_export",
             "source_play_id": _play_id(rec["ts"], rec.get("spotify_track_uri"), rec.get("ms_played")),
@@ -67,8 +77,6 @@ def normalize(rec: dict) -> dict | None:
             "skipped": bool(rec.get("skipped")) if rec.get("skipped") is not None else None,
             "reason_end": rec.get("reason_end"),
             "shuffle": rec.get("shuffle"),
-            "platform": rec.get("platform"),
-            "conn_country": rec.get("conn_country"),
             "raw": clean,
         }
     if "endTime" in rec:  # account-data export
@@ -84,7 +92,7 @@ def normalize(rec: dict) -> dict | None:
             "ms_estimated": False,
             "track_name": rec.get("trackName"),
             "artist_name": rec.get("artistName"),
-            "raw": rec,
+            "raw": {k: rec[k] for k in ("endTime", "msPlayed", "artistName", "trackName") if k in rec},
         }
     return None
 
