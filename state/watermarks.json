@@ -1,7 +1,9 @@
 {
   "metar_through": {
+    "KAUS": "2026-11-24",
+    "KDAL": "2024-06-01",
     "KSGR": "2026-12-17"
   },
-  "spotify_api_after_ms": 1797620230420,
+  "spotify_api_after_ms": 1797622497207,
   "spotify_top_snapshot": "2026-12-18"
 }
