@@ -27,8 +27,8 @@ from soundpulse.enrich import metar, musicbrainz, strava  # noqa: E402
 from soundpulse.sources import apple_music, lastfm, spotify_api  # noqa: E402
 
 
-def play_dates_by_station() -> dict[str, date]:
-    """Earliest local play date per home/trip station, from Bronze plays."""
+def play_dates_by_station() -> dict[str, tuple[date, date]]:
+    """First and last local play date per home/trip station, from Bronze plays."""
     cfg = json.loads((ROOT / "config" / "home_stations.json").read_text())
     if not any((BRONZE / "plays").rglob("*.parquet")):
         return {}
@@ -40,13 +40,16 @@ def play_dates_by_station() -> dict[str, date]:
             f"FROM read_parquet('{BRONZE}/plays/**/*.parquet', hive_partitioning=false)").fetchone()
     finally:
         con.close()
-    needs: dict[str, date] = {}
+    needs: dict[str, tuple[date, date]] = {}
     for r in cfg["home"] + [t for t in cfg.get("trips", []) if not t.get("_example")]:
         lo, hi = date.fromisoformat(r["from"]), date.fromisoformat(r["to"])
         if hi < first or lo > last:
             continue
-        start = max(lo, first)
-        needs[r["icao"]] = min(needs.get(r["icao"], start), start)
+        start, end = max(lo, first), min(hi, last)
+        if r["icao"] in needs:
+            start = min(start, needs[r["icao"]][0])
+            end = max(end, needs[r["icao"]][1])
+        needs[r["icao"]] = (start, end)
     return needs
 
 
