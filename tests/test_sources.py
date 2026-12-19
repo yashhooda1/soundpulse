@@ -104,6 +104,41 @@ def test_musicbrainz_ingest_writes_tags_and_misses(monkeypatch):
     assert len(calls) == 3   # two searches, one lookup; Kendrick already tagged
 
 
+def test_musicbrainz_stops_when_busy_or_out_of_time(monkeypatch):
+    from soundpulse.enrich import musicbrainz
+    written = {}
+
+    def busy(url, params=None, **_):
+        raise RuntimeError("gave up: HTTP Error 503")
+
+    monkeypatch.setattr(musicbrainz, "PAUSE_S", 0)
+    monkeypatch.setattr(musicbrainz, "known_tag_artists", lambda: set())
+    monkeypatch.setattr(musicbrainz, "write_bronze", lambda ds, src, rows, cols: written.update(rows=rows))
+    monkeypatch.setattr(musicbrainz, "http", busy)
+    # One refusal ends the run, and nobody is stored as a miss, so they're retried later.
+    assert musicbrainz.ingest_tags(["A", "B", "C"]) == 0 and written["rows"] == []
+    monkeypatch.setattr(musicbrainz, "http", lambda url, params=None, **_: {"artists": []})
+    assert musicbrainz.ingest_tags(["A", "B"], budget_s=-1) == 0
+
+
+def test_genre_candidates_are_recent_plays_unless_backfilling(tmp_path, monkeypatch):
+    import importlib.util
+    from datetime import timedelta
+    from soundpulse.common import iso, utcnow, write_bronze
+    import soundpulse.common as common
+    monkeypatch.setattr(common, "BRONZE", tmp_path)
+    now = utcnow()
+    write_bronze("plays", "spotify_api", [
+        {"source": "spotify_api", "played_at_utc": iso(now - timedelta(days=d)).replace("T", " ")[:19], "artist_name": a}
+        for a, d in [("New", 1), ("New", 2), ("Old", 400)]])
+    spec = importlib.util.spec_from_file_location("ingest_script", common.ROOT / "scripts" / "ingest.py")
+    ingest = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ingest)
+    monkeypatch.setattr(ingest, "BRONZE", tmp_path)
+    assert ingest.artists_needing_tags() == ["New"]
+    assert ingest.artists_needing_tags(None) == ["New", "Old"]
+
+
 def test_metar_backfills_before_bronze_and_stops_at_last_play(monkeypatch):
     from datetime import date
     from soundpulse.enrich import metar
