@@ -6,6 +6,11 @@ on:
     # cron has to come round before 50 more have happened.
     - cron: '17 * * * *'
   workflow_dispatch:
+    inputs:
+      genre_backfill:
+        description: 'Also look up genres for artists from older listening history (slow, up to 20 min)'
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths: ['data/bronze/**', 'dbt/**', 'config/**', 'scripts/build.py']
@@ -46,7 +51,10 @@ jobs:
           STRAVA_CLIENT_ID:       ${{ secrets.STRAVA_CLIENT_ID }}
           STRAVA_CLIENT_SECRET:   ${{ secrets.STRAVA_CLIENT_SECRET }}
           STRAVA_REFRESH_TOKEN:   ${{ secrets.STRAVA_REFRESH_TOKEN }}
-        run: python scripts/ingest.py
+          GENRE_BACKFILL:         ${{ inputs.genre_backfill }}
+        run: |
+          if [ "$GENRE_BACKFILL" = true ]; then python scripts/ingest.py --genre-backfill
+          else python scripts/ingest.py; fi
 
       - name: Compact Bronze
         run: python scripts/compact.py

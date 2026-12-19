@@ -2,6 +2,7 @@
 
     python scripts/ingest.py                 # all API sources + enrichment
     python scripts/ingest.py --only spotify  # one source
+    python scripts/ingest.py --genre-backfill  # also tag artists from older history (slow)
 
 Each source skips itself when its credentials aren't set, so the same
 command works locally with nothing configured and in CI with everything.
@@ -15,14 +16,14 @@ import argparse
 import json
 import os
 import sys
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import duckdb  # noqa: E402
 
-from soundpulse.common import BRONZE, ROOT, load_state, log, save_state  # noqa: E402
+from soundpulse.common import BRONZE, ROOT, load_state, log, save_state, utcnow  # noqa: E402
 from soundpulse.enrich import metar, musicbrainz, strava  # noqa: E402
 from soundpulse.sources import apple_music, lastfm, spotify_api  # noqa: E402
 
@@ -53,15 +54,26 @@ def play_dates_by_station() -> dict[str, tuple[date, date]]:
     return needs
 
 
-def artists_needing_tags() -> list[str]:
+# Hourly runs only look up genres for artists played in this window. Past
+# listening doesn't change, so older artists aren't re-checked every hour; the
+# window is two weeks so an artist whose lookup failed gets retried for a while.
+RECENT_DAYS = 14
+
+
+def artists_needing_tags(recent_days: int | None = RECENT_DAYS) -> list[str]:
+    """Artists from Bronze plays, most-played first; only recent plays unless recent_days is None."""
     if not any((BRONZE / "plays").rglob("*.parquet")):
         return []
+    where, params = "artist_name IS NOT NULL", []
+    if recent_days is not None:
+        where += " AND played_at_utc >= ?"
+        params.append((utcnow() - timedelta(days=recent_days)).replace(tzinfo=None))
     con = duckdb.connect()
     try:
         # Most-played first, so a capped run tags the artists that matter.
         return [r[0] for r in con.execute(
             f"SELECT artist_name FROM read_parquet('{BRONZE}/plays/**/*.parquet', hive_partitioning=false) "
-            f"WHERE artist_name IS NOT NULL GROUP BY 1 ORDER BY count(*) DESC").fetchall()]
+            f"WHERE {where} GROUP BY 1 ORDER BY count(*) DESC", params).fetchall()]
     finally:
         con.close()
 
@@ -69,7 +81,12 @@ def artists_needing_tags() -> list[str]:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--only", choices=["spotify", "lastfm", "apple", "strava", "metar", "tags", "musicbrainz"])
+    ap.add_argument("--genre-backfill", action="store_true",
+                    help="look up genres for artists from all listening history, not just recent plays")
     args = ap.parse_args()
+    recent = None if args.genre_backfill else RECENT_DAYS
+    # A backfill can take its time; the hourly run keeps MusicBrainz to 90 s.
+    mb_limit, mb_budget = (1000, 20 * 60) if args.genre_backfill else (100, 90)
 
     state = load_state()
     steps = [
@@ -80,10 +97,11 @@ def main() -> int:
         ("metar", lambda: True, lambda: metar.ingest(state, play_dates_by_station())),
         # Tags need only the API key, not a Last.fm user: they're looked up
         # for every artist in Bronze plays, Spotify's included.
-        ("tags", lambda: bool(os.getenv("LASTFM_API_KEY")), lambda: lastfm.ingest_tags(artists_needing_tags())),
+        ("tags", lambda: bool(os.getenv("LASTFM_API_KEY")), lambda: lastfm.ingest_tags(artists_needing_tags(recent))),
         # Keyless genre fallback for every artist Last.fm didn't tag (all of
         # them when there's no Last.fm key).
-        ("musicbrainz", lambda: True, lambda: musicbrainz.ingest_tags(artists_needing_tags())),
+        ("musicbrainz", lambda: True,
+         lambda: musicbrainz.ingest_tags(artists_needing_tags(recent), limit=mb_limit, budget_s=mb_budget)),
     ]
     configured, failed = 0, []
     for name, is_on, run in steps:
