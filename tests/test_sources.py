@@ -146,15 +146,57 @@ def test_metar_backfills_before_bronze_and_stops_at_last_play(monkeypatch):
     monkeypatch.setattr(metar, "fetch", lambda icao, lo, hi: calls.append((icao, lo, hi)) or [])
     monkeypatch.setattr(metar, "write_bronze", lambda *a, **k: None)
     monkeypatch.setattr(metar, "earliest_in_bronze", lambda icao: date(2026, 12, 10))
+    monkeypatch.setattr(metar, "days_in_bronze", lambda icao, days: set(days))
     state = {"metar_through": {"KSGR": "2026-12-17"}}
     metar.ingest(state, {"KSGR": (date(2024, 6, 1), date(2026, 12, 17)),
                          "KDAL": (date(2023, 11, 1), date(2024, 5, 31))})
-    # A past home airport is fetched only up to its last play date.
-    assert [c for c in calls if c[0] == "KDAL"] == [("KDAL", date(2023, 10, 31), date(2023, 12, 31)),
+    # A past home airport is fetched only up to its last play date. IEM's end
+    # date is exclusive, so each request ends the day after the span it wants.
+    assert [c for c in calls if c[0] == "KDAL"] == [("KDAL", date(2023, 10, 31), date(2024, 1, 1)),
                                                     ("KDAL", date(2024, 1, 1), date(2024, 6, 1))]
-    assert state["metar_through"]["KDAL"] == "2024-06-01"
+    assert state["metar_through"]["KDAL"] == "2024-05-31"
     # The gap before what Bronze holds is fetched newest year first, so a
     # failure part way still leaves one unbroken range.
-    assert [c for c in calls if c[0] == "KSGR"][:3] == [("KSGR", date(2026, 1, 1), date(2026, 12, 9)),
-                                                         ("KSGR", date(2025, 1, 1), date(2025, 12, 31)),
-                                                         ("KSGR", date(2024, 5, 31), date(2024, 12, 31))]
+    assert [c for c in calls if c[0] == "KSGR"][:3] == [("KSGR", date(2026, 1, 1), date(2026, 12, 10)),
+                                                         ("KSGR", date(2025, 1, 1), date(2026, 1, 1)),
+                                                         ("KSGR", date(2024, 5, 31), date(2025, 1, 1))]
+
+
+def test_metar_year_split_keeps_new_years_eve():
+    # IEM's end date is exclusive: a year's request has to end on Jan 1.
+    from datetime import date
+    from soundpulse.enrich.metar import _year_chunks
+    assert _year_chunks(date(2026, 12, 30), date(2027, 1, 3)) == [
+        (date(2026, 12, 30), date(2027, 1, 1)), (date(2027, 1, 1), date(2027, 1, 3))]
+    assert _year_chunks(date(2026, 12, 31), date(2027, 1, 1)) == [(date(2026, 12, 31), date(2027, 1, 1))]
+    assert _year_chunks(date(2027, 1, 1), date(2027, 1, 1)) == []
+
+
+def test_metar_rollover_run_fetches_dec31_and_advances(monkeypatch):
+    from datetime import date
+    from soundpulse.enrich import metar
+    asked = []
+    monkeypatch.setattr(metar, "fetch", lambda icao, lo, hi: asked.append((lo, hi)) or [])
+    monkeypatch.setattr(metar, "write_bronze", lambda *a, **k: None)
+    total, done = metar._fetch_span("KSGR", date(2026, 12, 31), date(2027, 1, 2))
+    assert asked == [(date(2026, 12, 31), date(2027, 1, 1)), (date(2027, 1, 1), date(2027, 1, 2))]
+    assert done == date(2027, 1, 1)
+
+
+def test_metar_repairs_missing_new_years_eves_once(monkeypatch):
+    from datetime import date
+    from soundpulse.enrich import metar
+    asked = []
+    monkeypatch.setattr(metar, "fetch", lambda icao, lo, hi: asked.append((lo, hi)) or [])
+    monkeypatch.setattr(metar, "write_bronze", lambda *a, **k: None)
+    monkeypatch.setattr(metar, "days_in_bronze", lambda icao, days: {date(2024, 12, 31)})
+    monkeypatch.setattr(metar, "earliest_in_bronze", lambda icao: date(2023, 6, 1))
+    state = {"metar_through": {"KSGR": "2026-12-20"}}
+    metar.ingest(state, {"KSGR": (date(2023, 6, 2), date(2026, 12, 20))})
+    assert (date(2023, 12, 31), date(2024, 1, 1)) in asked
+    assert (date(2025, 12, 31), date(2026, 1, 1)) in asked
+    assert (date(2024, 12, 31), date(2025, 1, 1)) not in asked
+    assert state["metar_dec31_repaired"] == ["KSGR"]
+    asked.clear()
+    metar.ingest(state, {"KSGR": (date(2023, 6, 2), date(2026, 12, 20))})
+    assert not any(lo.month == 12 and lo.day == 31 for lo, _ in asked)
