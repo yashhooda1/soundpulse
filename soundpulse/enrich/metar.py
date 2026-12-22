@@ -94,14 +94,25 @@ def earliest_in_bronze(icao: str) -> date | None:
     return d
 
 
+def _year_chunks(start: date, end: date) -> list[tuple[date, date]]:
+    """Split [start, end) into calendar-year requests. IEM's end date is
+    exclusive, so each year's request ends on Jan 1 of the next year; ending
+    on Dec 31 dropped every New Year's Eve."""
+    chunks = []
+    for y in range(start.year, end.year + 1):
+        lo, hi = max(start, date(y, 1, 1)), min(end, date(y + 1, 1, 1))
+        if lo < hi:
+            chunks.append((lo, hi))
+    return chunks
+
+
 def _fetch_span(icao: str, start: date, end: date, newest_first: bool = False) -> tuple[int, date | None]:
-    """Fetch [start, end] a year per request (a few MB each at most) and stop
+    """Fetch [start, end) a year per request (a few MB each at most) and stop
     at the first failure, so what's fetched stays one unbroken range.
     newest_first walks back from `end`, for backfills that must stay joined
     to what Bronze already holds. Returns rows written and the last date
-    fetched (going forward) without error."""
-    chunks = [(max(start, date(y, 1, 1)), min(end, date(y, 12, 31)))
-              for y in range(start.year, end.year + 1)]
+    fetched (going forward) without error, inclusive."""
+    chunks = _year_chunks(start, end)
     total, done = 0, None
     for lo, hi in (reversed(chunks) if newest_first else chunks):
         try:
@@ -111,8 +122,42 @@ def _fetch_span(icao: str, start: date, end: date, newest_first: bool = False) -
             break
         write_bronze("weather_hourly", "iem", rows, WX_COLUMNS)
         total += len(rows)
-        done = hi
+        done = hi - timedelta(days=1)
     return total, done
+
+
+def days_in_bronze(icao: str, days: list[date]) -> set[date]:
+    """Which of `days` already have at least one observation in Bronze."""
+    if not days or not any((BRONZE / "weather_hourly").rglob("*.parquet")):
+        return set()
+    con = duckdb.connect()
+    try:
+        rows = con.execute(
+            f"SELECT DISTINCT obs_utc::DATE FROM read_parquet('{BRONZE}/weather_hourly/**/*.parquet', "
+            f"hive_partitioning=false, union_by_name=true) WHERE icao = ? AND obs_utc::DATE IN "
+            f"({', '.join('?' for _ in days)})", [icao, *days]).fetchall()
+    finally:
+        con.close()
+    return {r[0] for r in rows}
+
+
+def _repair_new_years_eves(icao: str, first: date, through: date) -> int:
+    """One-time fix for the Dec 31 gap the old year split left in Bronze."""
+    eves = [date(y, 12, 31) for y in range(first.year, through.year + 1)
+            if first <= date(y, 12, 31) <= through]
+    have = days_in_bronze(icao, eves)
+    total = 0
+    for d in eves:
+        if d in have:
+            continue
+        try:
+            rows = fetch(icao, d, d + timedelta(days=1))
+        except RuntimeError as e:
+            log(f"metar: {icao} {d} repair failed: {e}")
+            return -1
+        write_bronze("weather_hourly", "iem", rows, WX_COLUMNS)
+        total += len(rows)
+    return total
 
 
 def ingest(state: dict, needs: dict[str, tuple[date, date]]) -> int:
@@ -129,9 +174,16 @@ def ingest(state: dict, needs: dict[str, tuple[date, date]]) -> int:
         # A few days' slack so a station that was down on the first day isn't
         # asked for that day again every hour.
         if held_from and (held_from - want_from).days > 3:
-            n, _ = _fetch_span(icao, want_from, held_from - timedelta(days=1), newest_first=True)
+            n, _ = _fetch_span(icao, want_from, held_from, newest_first=True)
             total += n
             log(f"metar: {icao} backfilled {want_from}–{held_from - timedelta(days=1)} ({n} obs)")
+        repaired = state.setdefault("metar_dec31_repaired", [])
+        if icao in marks and icao not in repaired:
+            n = _repair_new_years_eves(icao, want_from, date.fromisoformat(marks[icao]))
+            if n >= 0:
+                repaired.append(icao)
+                total += n
+                log(f"metar: {icao} filled missing Dec 31s ({n} obs)")
         start = date.fromisoformat(marks[icao]) + timedelta(days=1) if icao in marks else want_from
         end = min(last + timedelta(days=1), today + timedelta(days=1))
         if start > end:
