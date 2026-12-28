@@ -61,6 +61,6 @@ Each source turns itself off when its secrets aren't set. Add them under repo **
 
 ## Schedule
 
-`refresh.yml` runs hourly at :17. Spotify's recently-played endpoint only returns the last 50 plays, so each run has to pick up new plays before 50 more pile up. Bronze batches are compacted once a folder holds 48 files. The site only gets a commit when the listening data actually changed.
+`refresh.yml` runs hourly at :17. Spotify's recently-played endpoint only returns the last 50 plays, so each run has to pick up new plays before 50 more pile up. Bronze batches are compacted once a folder holds 48 files. The site only gets a commit when the listening data actually changed. Runs queue one at a time and always start from the newest `main`, even a re-run of an old run. If `main` still moves before a run pushes, `scripts/commit_refresh.sh` rebuilds on top of it (both runs' Bronze batches kept, newest watermarks, gold regenerated) instead of failing on a rebase conflict, and the push to the site repo is retried if another push lands first.
 
 `keepalive.yml` runs every Monday and re-enables `refresh.yml` (and itself) through the GitHub API. GitHub turns off scheduled workflows in a public repo after 60 days with no activity, and this resets that clock without adding commits.
