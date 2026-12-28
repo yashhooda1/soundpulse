@@ -27,7 +27,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
+      # Check out the branch tip, not the commit the run was started on. A
+      # re-run keeps its original commit, so without this it ingests from
+      # old watermarks on top of data that's already been pushed.
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
 
       - uses: actions/setup-python@v5
         with:
@@ -63,34 +68,14 @@ jobs:
         run: python scripts/build.py
 
       - name: Validate gold
-        run: |
-          [ -s public_data_music_gold.json ] || { echo "no gold yet — waiting for first plays"; exit 0; }
-          python3 - <<'EOF'
-          import json, datetime as dt
-          d = json.load(open('public_data_music_gold.json'))
-          k = d['kpis']
-          assert d['schema_version'] == 1
-          assert k['total_plays'] > 0 and k['streams'] <= k['total_plays']
-          assert set(d['top_artists']) <= {'4w', '6m', '1y', 'all'}
-          assert not d['pipeline']['dbt']['tests_failed'], d['pipeline']['dbt']
-          age = (dt.date.today() - dt.date.fromisoformat(k['data_through'])).days
-          if age > 3:
-              print(f"::warning title=Stale listening data::newest play is {age} days old")
-          print(f"✅ {k['total_plays']} plays, {k['hours']} h, through {k['data_through']}")
-          EOF
+        run: python scripts/validate_gold.py
 
       - name: Commit Bronze, watermarks and gold
         run: |
           git config user.name  "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add -A data/bronze state public_data_music_gold.json 2>/dev/null || true
-          if git diff --staged --quiet; then
-            echo "nothing new"
-          else
-            git commit -m "chore: soundpulse refresh [skip ci]"
-            git pull --rebase --autostash
-            git push
-          fi
+          # Rebuilds on top of the branch instead of rebasing if it moved meanwhile.
+          scripts/commit_refresh.sh
 
       - name: Push gold to yashhooda.ai
         env:
@@ -99,16 +84,30 @@ jobs:
           F=public_data_music_gold.json
           [ -s "$F" ] || exit 0
           [ -n "$PAT" ] || { echo "::warning::YASHHOODA_PAT not set — site not updated"; exit 0; }
-          git clone --depth 1 https://x-access-token:${PAT}@github.com/yashhooda1/yashhooda.git site-repo
           # Only push when the listening data changed, not just generated_at.
           strip() { python3 -c "import json,sys; d=json.load(open(sys.argv[1])); d.pop('generated_at',None); d['pipeline'].pop('dbt',None); print(json.dumps(d,sort_keys=True))" "$1"; }
-          if [ -f "site-repo/$F" ] && [ "$(strip $F)" = "$(strip site-repo/$F)" ]; then
-            echo "site already current"; exit 0
-          fi
-          cp "$F" "site-repo/$F"
-          cd site-repo
-          git config user.name  "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add "$F"
-          git commit -m "chore: refresh SoundPulse music gold data [skip ci]"
-          git push
+          # The site repo gets pushes from other pipelines and merged PRs, so
+          # a push can lose a race. This run only changes one file there, so
+          # clone fresh and try again rather than fail.
+          for attempt in 1 2 3 4 5; do
+            rm -rf site-repo
+            git clone -q --depth 1 https://x-access-token:${PAT}@github.com/yashhooda1/yashhooda.git site-repo
+            if [ -f "site-repo/$F" ] && [ "$(strip $F)" = "$(strip site-repo/$F)" ]; then
+              echo "site already current"; exit 0
+            fi
+            cp "$F" "site-repo/$F"
+            if (
+              cd site-repo
+              git config user.name  "github-actions[bot]"
+              git config user.email "github-actions[bot]@users.noreply.github.com"
+              git add "$F"
+              git commit -q -m "chore: refresh SoundPulse music gold data [skip ci]"
+              git push -q
+            ); then
+              echo "site updated"; exit 0
+            fi
+            echo "::notice::yashhooda.ai moved while pushing (attempt $attempt); trying again"
+            sleep $((attempt * 5))
+          done
+          echo "::error title=Site not updated::could not push to yashhooda.ai after 5 tries"
+          exit 1
